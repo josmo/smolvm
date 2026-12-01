@@ -1327,12 +1327,16 @@ impl State {
         }
 
         // Header-setting bindings: the host supplies the whole value and it
-        // replaces whatever the guest sent, placeholder or not.
+        // replaces whatever the guest sent, placeholder or not, unless the
+        // binding only fills a header the guest left out.
         for binding in live.policy.header_bindings(host, parts.method.as_str()) {
             let header_name = binding
                 .set_header
                 .as_deref()
                 .context("header binding without a header")?;
+            if binding.set_header_if_absent && headers.contains_key(header_name) {
+                continue;
+            }
             let secret = match self
                 .resolve(
                     &live,
@@ -2375,6 +2379,7 @@ mod tests {
                 injection_location: InjectionLocation::default(),
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: None,
+                set_header_if_absent: false,
             }],
         };
         fixture_with_policy(policy, CRED_HOST, StaticResolver::new().with("svc", secret)).await
@@ -2555,6 +2560,7 @@ mod tests {
             injection_location: InjectionLocation::default(),
             methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
             set_header: None,
+            set_header_if_absent: false,
         }
     }
 
@@ -3055,6 +3061,7 @@ mod tests {
                 injection_location: InjectionLocation::default(),
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: None,
+                set_header_if_absent: false,
             }],
         }
     }
@@ -3148,6 +3155,7 @@ mod tests {
             injection_location: InjectionLocation::default(),
             methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
             set_header: None,
+            set_header_if_absent: false,
         };
         let policy = CredentialPolicy {
             credentials: vec![binding("svc", "SVC_TOKEN", CRED_HOST)],
@@ -3259,6 +3267,7 @@ mod tests {
                 injection_location: InjectionLocation::default(),
                 methods: vec!["GET".into()],
                 set_header: Some("authorization".into()),
+                set_header_if_absent: false,
             }],
         };
         fixture_with_policy(
@@ -3297,6 +3306,61 @@ mod tests {
         );
     }
 
+    fn if_absent_policy() -> CredentialPolicy {
+        CredentialPolicy {
+            credentials: vec![CredentialBinding {
+                name: "registry".into(),
+                environment_variable: String::new(),
+                allowed_hosts: vec![CRED_HOST.into()],
+                injection_location: InjectionLocation::default(),
+                methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
+                set_header: Some("authorization".into()),
+                set_header_if_absent: true,
+            }],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sets_an_absent_header_only() {
+        let f = fixture_with_policy(
+            if_absent_policy(),
+            CRED_HOST,
+            StaticResolver::new().with("registry", "Basic aW5qZWN0ZWQ="),
+        )
+        .await;
+        for guest_auth in ["", "Authorization: Bearer guest-chosen\r\n"] {
+            let request = format!(
+                "GET /token HTTP/1.1\r\nHost: {CRED_HOST}\r\n{guest_auth}Connection: close\r\n\r\n"
+            );
+            let response = guest_request(&f, f.ca_pem.as_bytes(), CRED_HOST, &request)
+                .await
+                .unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        }
+        let seen = f.upstream.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                ("Basic aW5qZWN0ZWQ=".to_string(), "/token".to_string()),
+                ("Bearer guest-chosen".to_string(), "/token".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_absent_header_binding_never_resolves_for_a_present_header() {
+        let f = fixture_with_policy(if_absent_policy(), CRED_HOST, StaticResolver::new()).await;
+        let request = format!(
+            "GET /v2/ HTTP/1.1\r\nHost: {CRED_HOST}\r\nAuthorization: Bearer guest-chosen\r\nConnection: close\r\n\r\n"
+        );
+        let response = guest_request(&f, f.ca_pem.as_bytes(), CRED_HOST, &request)
+            .await
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let seen = f.upstream.seen.lock().unwrap().clone();
+        assert_eq!(seen[0].0, "Bearer guest-chosen");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sets_no_header_for_a_method_the_binding_does_not_allow() {
         let f = header_fixture().await;
@@ -3321,6 +3385,7 @@ mod tests {
                 injection_location: InjectionLocation::default(),
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: Some("authorization".into()),
+                set_header_if_absent: false,
             }],
         };
         let f = fixture_with_policy(policy, CRED_HOST, StaticResolver::new()).await;
@@ -3388,6 +3453,7 @@ mod tests {
                 },
                 methods: vec!["POST".into()],
                 set_header: None,
+                set_header_if_absent: false,
             }],
         };
         let secret = "token+with&separator=1";
@@ -3451,6 +3517,7 @@ mod tests {
                 },
                 methods: vec!["POST".into()],
                 set_header: None,
+                set_header_if_absent: false,
             }],
         };
         let f = fixture_with_policy(
