@@ -1227,6 +1227,15 @@ impl State {
                     "smolvm credentials: this credential is not allowed for this path",
                 ));
             }
+            if substitution
+                .as_ref()
+                .is_some_and(|(header, _)| !binding.allows_header(header.as_str()))
+            {
+                return Ok(text(
+                    StatusCode::FORBIDDEN,
+                    "smolvm credentials: this credential is not allowed in this header",
+                ));
+            }
             if substitution.is_some() && !binding.injection_location.header {
                 return Ok(text(
                     StatusCode::FORBIDDEN,
@@ -2307,6 +2316,7 @@ mod tests {
                 set_header: None,
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         fixture_with_policy(policy, CRED_HOST, StaticResolver::new().with("svc", secret)).await
@@ -2487,6 +2497,7 @@ mod tests {
             set_header: None,
             set_header_if_absent: false,
             paths: Vec::new(),
+            headers: Vec::new(),
         }
     }
 
@@ -2989,6 +3000,7 @@ mod tests {
                 set_header: None,
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         }
     }
@@ -3084,6 +3096,7 @@ mod tests {
             set_header: None,
             set_header_if_absent: false,
             paths: Vec::new(),
+            headers: Vec::new(),
         };
         let policy = CredentialPolicy {
             credentials: vec![binding("svc", "SVC_TOKEN", CRED_HOST)],
@@ -3197,6 +3210,7 @@ mod tests {
                 set_header: Some("authorization".into()),
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         fixture_with_policy(
@@ -3246,6 +3260,7 @@ mod tests {
                 set_header: Some("authorization".into()),
                 set_header_if_absent: true,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         }
     }
@@ -3277,6 +3292,32 @@ mod tests {
                 ("Basic aW5qZWN0ZWQ=".to_string(), "/jwt/auth".to_string()),
             ]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_placeholder_in_a_header_its_binding_doesnt_name_is_refused() {
+        let mut policy = svc_policy();
+        policy.credentials[0].headers = vec!["x-api-key".into()];
+        let f = fixture_with_policy(
+            policy,
+            CRED_HOST,
+            StaticResolver::new().with("svc", "real-value"),
+        )
+        .await;
+        let placeholder = f.placeholder.clone();
+        for (header, status) in [("X-Api-Key", "200"), ("X-Other", "403")] {
+            let request = format!(
+                "GET /v1/x HTTP/1.1\r\nHost: {CRED_HOST}\r\n{header}: {placeholder}\r\nConnection: close\r\n\r\n"
+            );
+            let response = guest_request(&f, f.ca_pem.as_bytes(), CRED_HOST, &request)
+                .await
+                .unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{header}: {response}"
+            );
+        }
+        assert_eq!(f.upstream.seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3367,6 +3408,7 @@ mod tests {
                 set_header: Some("authorization".into()),
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         let f = fixture_with_policy(policy, CRED_HOST, StaticResolver::new()).await;
@@ -3436,6 +3478,7 @@ mod tests {
                 set_header: None,
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         let secret = "token+with&separator=1";
@@ -3501,6 +3544,7 @@ mod tests {
                 set_header: None,
                 set_header_if_absent: false,
                 paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         let f = fixture_with_policy(
