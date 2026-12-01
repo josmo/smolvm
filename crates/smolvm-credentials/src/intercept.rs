@@ -1261,6 +1261,12 @@ impl State {
                     "smolvm credentials: this credential is not allowed for this method",
                 ));
             }
+            if !binding.allows_path(url.path()) {
+                return Ok(text(
+                    StatusCode::FORBIDDEN,
+                    "smolvm credentials: this credential is not allowed for this path",
+                ));
+            }
             if substitution.is_some() && !binding.injection_location.header {
                 return Ok(text(
                     StatusCode::FORBIDDEN,
@@ -1324,7 +1330,10 @@ impl State {
         // Header-setting bindings: the host supplies the whole value and it
         // replaces whatever the guest sent, placeholder or not, unless the
         // binding only fills a header the guest left out.
-        for binding in live.policy.header_bindings(host, parts.method.as_str()) {
+        for binding in live
+            .policy
+            .header_bindings(host, parts.method.as_str(), url.path())
+        {
             let header_name = binding
                 .set_header
                 .as_deref()
@@ -2386,6 +2395,7 @@ mod tests {
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: None,
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         };
         fixture_with_policy(policy, CRED_HOST, StaticResolver::new().with("svc", secret)).await
@@ -2567,6 +2577,7 @@ mod tests {
             methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
             set_header: None,
             set_header_if_absent: false,
+            paths: Vec::new(),
         }
     }
 
@@ -3068,6 +3079,7 @@ mod tests {
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: None,
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         }
     }
@@ -3162,6 +3174,7 @@ mod tests {
             methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
             set_header: None,
             set_header_if_absent: false,
+            paths: Vec::new(),
         };
         let policy = CredentialPolicy {
             credentials: vec![binding("svc", "SVC_TOKEN", CRED_HOST)],
@@ -3274,6 +3287,7 @@ mod tests {
                 methods: vec!["GET".into()],
                 set_header: Some("authorization".into()),
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         };
         fixture_with_policy(
@@ -3322,8 +3336,59 @@ mod tests {
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: Some("authorization".into()),
                 set_header_if_absent: true,
+                paths: Vec::new(),
             }],
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_path_scoped_binding_applies_only_on_its_paths() {
+        let mut policy = if_absent_policy();
+        policy.credentials[0].paths = vec!["/jwt/auth".into()];
+        let f = fixture_with_policy(
+            policy,
+            CRED_HOST,
+            StaticResolver::new().with("registry", "Basic aW5qZWN0ZWQ="),
+        )
+        .await;
+        for path in ["/jwt/auth?scope=x", "/api/v4/projects", "/jwt/x/../auth"] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {CRED_HOST}\r\nConnection: close\r\n\r\n");
+            let response = guest_request(&f, f.ca_pem.as_bytes(), CRED_HOST, &request)
+                .await
+                .unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        }
+        let seen = f.upstream.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                ("Basic aW5qZWN0ZWQ=".to_string(), "/jwt/auth".to_string()),
+                (String::new(), "/api/v4/projects".to_string()),
+                ("Basic aW5qZWN0ZWQ=".to_string(), "/jwt/auth".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_placeholder_off_its_bindings_paths_is_refused() {
+        let mut policy = svc_policy();
+        policy.credentials[0].paths = vec!["/v1/".into()];
+        let f = fixture_with_policy(
+            policy,
+            CRED_HOST,
+            StaticResolver::new().with("svc", "real-value"),
+        )
+        .await;
+        let placeholder = f.placeholder.clone();
+        let request = format!(
+            "GET /admin HTTP/1.1\r\nHost: {CRED_HOST}\r\nAuthorization: Bearer {placeholder}\r\nConnection: close\r\n\r\n"
+        );
+        let response = guest_request(&f, f.ca_pem.as_bytes(), CRED_HOST, &request)
+            .await
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        assert!(f.upstream.seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3392,6 +3457,7 @@ mod tests {
                 methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
                 set_header: Some("authorization".into()),
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         };
         let f = fixture_with_policy(policy, CRED_HOST, StaticResolver::new()).await;
@@ -3460,6 +3526,7 @@ mod tests {
                 methods: vec!["POST".into()],
                 set_header: None,
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         };
         let secret = "token+with&separator=1";
@@ -3524,6 +3591,7 @@ mod tests {
                 methods: vec!["POST".into()],
                 set_header: None,
                 set_header_if_absent: false,
+                paths: Vec::new(),
             }],
         };
         let f = fixture_with_policy(
