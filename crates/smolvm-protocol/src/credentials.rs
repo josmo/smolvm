@@ -140,6 +140,11 @@ pub struct CredentialBinding {
     /// the path is judged with dot segments resolved. Empty: every path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Request headers a placeholder is swapped in (lowercase names). A
+    /// placeholder in any other header is refused with 403. Empty: every
+    /// ordinary header.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
 }
 
 fn default_methods() -> Vec<String> {
@@ -157,6 +162,11 @@ impl CredentialBinding {
     /// Whether this binding permits `method`.
     pub fn allows_method(&self, method: &str) -> bool {
         self.methods.iter().any(|m| m.eq_ignore_ascii_case(method))
+    }
+
+    /// Whether a placeholder of this binding may be swapped in header `name`.
+    pub fn allows_header(&self, name: &str) -> bool {
+        self.headers.is_empty() || self.headers.iter().any(|h| h.eq_ignore_ascii_case(name))
     }
 
     /// Whether this binding permits a request to `target` (a path, with or
@@ -254,6 +264,13 @@ impl CredentialPolicy {
                 return refuse(format!(
                     "environment variable {env_var:?} is bound to more than one credential"
                 ));
+            }
+            for header in &binding.headers {
+                if !valid_header_name(header) || PROTECTED_HEADERS.contains(&header.as_str()) {
+                    return refuse(format!(
+                        "credential {name:?} header {header:?} must be a lowercase ordinary HTTP header name"
+                    ));
+                }
             }
             for path in &binding.paths {
                 let plain = path.starts_with('/')
@@ -542,6 +559,7 @@ mod tests {
             set_header: None,
             set_header_if_absent: false,
             paths: Vec::new(),
+            headers: Vec::new(),
         }
     }
 
@@ -558,6 +576,24 @@ mod tests {
         assert!(!b.allows_path("/jwt/authx"));
         assert!(!b.allows_path("/v2"));
         assert!(!b.allows_path("/api/v4/projects"));
+    }
+
+    #[test]
+    fn headers_limit_where_a_placeholder_is_swapped() {
+        let mut b = notion();
+        assert!(b.allows_header("x-anything"), "no headers: every header");
+        b.headers = vec!["authorization".into(), "x-api-key".into()];
+        assert!(b.allows_header("authorization"));
+        assert!(b.allows_header("X-Api-Key"));
+        assert!(!b.allows_header("x-other"));
+        for bad in ["Authorization", "host", "x key", ""] {
+            let mut b = notion();
+            b.headers = vec![bad.into()];
+            let policy = CredentialPolicy {
+                credentials: vec![b],
+            };
+            assert!(policy.validate(None).is_err(), "{bad:?} accepted");
+        }
     }
 
     #[test]
@@ -791,6 +827,7 @@ mod tests {
             set_header: Some(header.into()),
             set_header_if_absent: false,
             paths: Vec::new(),
+            headers: Vec::new(),
         }
     }
 
