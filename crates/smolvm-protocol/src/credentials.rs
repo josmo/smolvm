@@ -135,6 +135,11 @@ pub struct CredentialBinding {
     /// and leaves the Bearer token it then sends alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub set_header_if_absent: bool,
+    /// Request paths the credential may be used with: exactly (`/jwt/auth`),
+    /// or anything under one ending in `/` (`/v2/`). The query is ignored, and
+    /// the path is judged with dot segments resolved. Empty: every path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 fn default_methods() -> Vec<String> {
@@ -152,6 +157,17 @@ impl CredentialBinding {
     /// Whether this binding permits `method`.
     pub fn allows_method(&self, method: &str) -> bool {
         self.methods.iter().any(|m| m.eq_ignore_ascii_case(method))
+    }
+
+    /// Whether this binding permits a request to `target` (a path, with or
+    /// without its query).
+    pub fn allows_path(&self, target: &str) -> bool {
+        let path = target.split('?').next().unwrap_or(target);
+        self.paths.is_empty()
+            || self
+                .paths
+                .iter()
+                .any(|p| p == path || (p.ends_with('/') && path.starts_with(p.as_str())))
     }
 }
 
@@ -214,6 +230,17 @@ impl CredentialPolicy {
                 return refuse(format!(
                     "environment variable {env_var:?} is bound to more than one credential"
                 ));
+            }
+            for path in &binding.paths {
+                let plain = path.starts_with('/')
+                    && !path.contains(['?', '#'])
+                    && !path.chars().any(char::is_whitespace)
+                    && !path.split('/').any(|s| s == "." || s == "..");
+                if !plain {
+                    return refuse(format!(
+                        "credential {name:?} path {path:?} must be an absolute path with no query, fragment or dot segments"
+                    ));
+                }
             }
             if binding.set_header_if_absent && binding.set_header.is_none() {
                 return refuse(format!(
@@ -290,15 +317,19 @@ impl CredentialPolicy {
         Ok(())
     }
 
-    /// Bindings that set a header toward `host` for `method`, in declaration
-    /// order.
+    /// Bindings that set a header toward `host` for `method` and `path`, in
+    /// declaration order.
     pub fn header_bindings<'a>(
         &'a self,
         host: &'a str,
         method: &'a str,
+        path: &'a str,
     ) -> impl Iterator<Item = &'a CredentialBinding> + 'a {
         self.credentials.iter().filter(move |b| {
-            b.set_header.is_some() && b.allows_host(host) && b.allows_method(method)
+            b.set_header.is_some()
+                && b.allows_host(host)
+                && b.allows_method(method)
+                && b.allows_path(path)
         })
     }
 
@@ -486,7 +517,42 @@ mod tests {
             methods: default_methods(),
             set_header: None,
             set_header_if_absent: false,
+            paths: Vec::new(),
         }
+    }
+
+    #[test]
+    fn paths_match_exactly_or_under_a_trailing_slash() {
+        let mut b = notion();
+        assert!(b.allows_path("/anything"), "no paths: every path");
+        b.paths = vec!["/jwt/auth".into(), "/v2/".into()];
+        assert!(b.allows_path("/jwt/auth"));
+        assert!(b.allows_path("/jwt/auth?service=x"));
+        assert!(b.allows_path("/v2/"));
+        assert!(b.allows_path("/v2/o/r/manifests/latest"));
+        assert!(!b.allows_path("/jwt/auth/more"));
+        assert!(!b.allows_path("/jwt/authx"));
+        assert!(!b.allows_path("/v2"));
+        assert!(!b.allows_path("/api/v4/projects"));
+    }
+
+    #[test]
+    fn paths_must_be_absolute_and_plain() {
+        for bad in ["jwt/auth", "/a/../b", "/a/./b", "/a?b", "/a#b", "/a b", ""] {
+            let mut b = notion();
+            b.paths = vec![bad.into()];
+            let policy = CredentialPolicy {
+                credentials: vec![b],
+            };
+            assert!(policy.validate(None).is_err(), "{bad:?} accepted");
+        }
+        let mut b = notion();
+        b.paths = vec!["/jwt/auth".into(), "/v2/".into()];
+        CredentialPolicy {
+            credentials: vec![b],
+        }
+        .validate(None)
+        .unwrap();
     }
 
     #[test]
@@ -700,6 +766,7 @@ mod tests {
             methods: default_methods(),
             set_header: Some(header.into()),
             set_header_if_absent: false,
+            paths: Vec::new(),
         }
     }
 
@@ -746,11 +813,14 @@ mod tests {
         assert_eq!(env.len(), 1, "{env:?}");
         assert_eq!(env[0].0, "NOTION_API_KEY");
         let setters: Vec<_> = policy
-            .header_bindings("codeload.github.com", "GET")
+            .header_bindings("codeload.github.com", "GET", "/")
             .map(|b| b.name.as_str())
             .collect();
         assert_eq!(setters, ["git"]);
-        assert_eq!(policy.header_bindings("api.notion.com", "GET").count(), 0);
+        assert_eq!(
+            policy.header_bindings("api.notion.com", "GET", "/").count(),
+            0
+        );
     }
 
     #[test]
