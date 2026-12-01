@@ -1840,6 +1840,7 @@ pub fn parse_credential_flag(spec: &str) -> std::result::Result<CredentialBindin
             .collect(),
         set_header,
         set_header_if_absent: false,
+        paths: Vec::new(),
     })
 }
 
@@ -1886,6 +1887,7 @@ mod tests {
                 .collect(),
             set_header: None,
             set_header_if_absent: false,
+            paths: Vec::new(),
         }
     }
 
