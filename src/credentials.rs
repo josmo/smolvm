@@ -2005,6 +2005,7 @@ pub fn parse_credential_flag(spec: &str) -> std::result::Result<CredentialBindin
             .map(|m| m.to_string())
             .collect(),
         set_header,
+        set_header_if_absent: false,
     })
 }
 
@@ -2050,6 +2051,7 @@ mod tests {
                 .map(|m| m.to_string())
                 .collect(),
             set_header: None,
+            set_header_if_absent: false,
         }
     }
 
