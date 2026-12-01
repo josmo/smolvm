@@ -129,6 +129,12 @@ pub struct CredentialBinding {
     /// firewall that brokers credentials by domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_header: Option<String>,
+    /// With [`Self::set_header`]: set it only when the request has no header
+    /// of that name, so the guest's own value goes upstream unchanged. A
+    /// registry login fills the client's anonymous token request this way
+    /// and leaves the Bearer token it then sends alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_header_if_absent: bool,
 }
 
 fn default_methods() -> Vec<String> {
@@ -207,6 +213,11 @@ impl CredentialPolicy {
             if !env_optional && !env_vars.insert(env_var.as_str()) {
                 return refuse(format!(
                     "environment variable {env_var:?} is bound to more than one credential"
+                ));
+            }
+            if binding.set_header_if_absent && binding.set_header.is_none() {
+                return refuse(format!(
+                    "credential {name:?} sets set_header_if_absent without set_header"
                 ));
             }
             if let Some(header) = &binding.set_header {
@@ -474,7 +485,28 @@ mod tests {
             injection_location: InjectionLocation::default(),
             methods: default_methods(),
             set_header: None,
+            set_header_if_absent: false,
         }
+    }
+
+    #[test]
+    fn if_absent_needs_set_header() {
+        let mut b = notion();
+        b.set_header_if_absent = true;
+        let err = CredentialPolicy {
+            credentials: vec![b.clone()],
+        }
+        .validate(None)
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("notion"), "{err}");
+        b.environment_variable = String::new();
+        b.set_header = Some("authorization".into());
+        CredentialPolicy {
+            credentials: vec![b],
+        }
+        .validate(None)
+        .unwrap();
     }
 
     #[test]
@@ -667,6 +699,7 @@ mod tests {
             injection_location: InjectionLocation::default(),
             methods: default_methods(),
             set_header: Some(header.into()),
+            set_header_if_absent: false,
         }
     }
 
