@@ -3689,6 +3689,9 @@ mod tests {
             injection_location: InjectionLocation::default(),
             methods: DEFAULT_METHODS.iter().map(|m| m.to_string()).collect(),
             set_header: set_header.map(Into::into),
+            set_header_if_absent: false,
+            paths: Vec::new(),
+            headers: Vec::new(),
         };
         for set_header in [None, Some("authorization")] {
             let policy = CredentialPolicy {
