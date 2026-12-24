@@ -1298,7 +1298,7 @@ impl State {
             return Ok(websocket_unavailable());
         }
 
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
         let target = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         // `OPTIONS *` has no path, and the `*` would be read as part of the host name below.
         if !target.starts_with('/') {
@@ -2998,7 +2998,7 @@ mod tests {
     async fn fixture_full(
         policy: CredentialPolicy,
         ca_subtrees: &[&str],
-        resolver: StaticResolver,
+        resolver: impl CredentialResolver,
         terminate_hosts: Vec<String>,
         request_filter: Option<Arc<dyn RequestFilter>>,
         roots: impl FnOnce(&Upstream) -> Vec<Vec<u8>>,
@@ -4112,6 +4112,9 @@ mod tests {
                 injection_location: InjectionLocation::default(),
                 methods: vec!["GET".into()],
                 set_header: Some("authorization".into()),
+                set_header_if_absent: false,
+                paths: Vec::new(),
+                headers: Vec::new(),
             }],
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
