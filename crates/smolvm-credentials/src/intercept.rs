@@ -668,7 +668,9 @@ async fn handle_flow(state: Arc<State>, mut stream: TcpStream) -> Result<()> {
     let address = destination.ip().to_canonical();
     // Chosen under the spliced-flow lock, which a change of bindings takes to pick the flows it ends: a flow
     // spliced here is one that change sees. A host a pending change will cover waits for it.
-    let mut vouched = false;
+    // Without TLS on a port other than 443 there is no name to prove and nothing here is ever checked, so SSH or
+    // plain HTTP to a credential host goes on.
+    let mut vouched = destination.port() != 443 && buffered.first() != Some(&0x16);
     let splice = loop {
         let notified = state.pending_changed.notified();
         tokio::pin!(notified);
@@ -5485,6 +5487,41 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         }
         assert_eq!(read_naming(&f, None, "/raw").await, "");
+    }
+
+    /// An embedder may send every port here. SSH to a credential host names nothing, and carries nothing the
+    /// interceptor could check: it is relayed, and stays when the address is learned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_without_tls_on_another_port_is_relayed_beside_a_credential_host() {
+        let f = fixture().await;
+        let server = TcpListener::bind((f.upstream.addr.ip(), 0)).await.unwrap();
+        let destination = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let (mut rx, mut tx) = stream.split();
+            let _ = tokio::io::copy(&mut rx, &mut tx).await;
+        });
+        f.interceptor.state.serve_from(destination.ip());
+        let endpoint = f.interceptor.endpoint();
+        let mut guest = TcpStream::connect(endpoint.addr).await.unwrap();
+        guest
+            .write_all(&endpoint.preamble(destination))
+            .await
+            .unwrap();
+        assert_eq!(
+            guest.read_u8().await.unwrap(),
+            smolvm_protocol::intercept::VERDICT_CONNECTED
+        );
+        for line in [b"SSH-2.0-a\r\n", b"SSH-2.0-b\r\n"] {
+            guest.write_all(line).await.unwrap();
+            let mut echoed = [0u8; 11];
+            guest
+                .read_exact(&mut echoed)
+                .await
+                .expect("the connection was closed");
+            assert_eq!(&echoed, line);
+            f.interceptor.state.serve_from(destination.ip());
+        }
     }
 
     /// A connection relayed before its address was a credential host's does not outlive that: neither when the guest
